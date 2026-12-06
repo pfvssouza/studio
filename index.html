@@ -65,6 +65,7 @@
   .gone { fill: none; stroke-width: 1.6; stroke-dasharray: 5 6; stroke-linecap: round; }
   .hair { stroke: rgba(243,236,226,.55); stroke-width: 1; stroke-dasharray: 3 5; }
   .src { fill: var(--line); filter: url(#sh); }
+  @media (pointer: coarse) { .ray, .src { filter: none; } }   /* SVG filters cost too much in mobile Safari */
   .ear { fill: rgba(20,16,13,.35); stroke: var(--ivory); stroke-width: 1.4; }
   .ring { fill: rgba(20,16,13,.25); stroke: var(--line); stroke-width: 1.6; }
   .halo { fill: none; stroke: var(--line); stroke-width: 1; }
@@ -916,6 +917,19 @@ function sizeRT() {
 // reads them by uv, so a smaller size only softens the lines a little.
 // Blueprint quality knobs (also driven by the ?bptest panel for device testing): x-ray pass on/off, buffer size cap
 const BPQ = { xray: true, mp: 2.2e6 };
+// Automatic resolution: when the frame rate stays under 50 fps, render fewer pixels (pixel ratio steps down, never
+// below 1). Owner's iPad: ratio 2 gave 32-35 fps, 1.5 about 39, 1 a steady 60, in both looks. ?fullres turns it off.
+const RES = { max: renderer.getPixelRatio(), auto: !new URLSearchParams(location.search).has("fullres"), low: 0, hold: performance.now() + 6000 };
+function setRes(r) { renderer.setPixelRatio(r); dispatchEvent(new Event("resize")); }
+function autoRes(fps, span) {
+  const now = performance.now();
+  if (!RES.auto || document.hidden || span > 1500 || now < RES.hold) { RES.low = 0; return; }
+  RES.low = fps < 50 ? RES.low + 1 : 0;
+  const r0 = renderer.getPixelRatio();
+  if (RES.low < 2 || r0 <= 1) return;                       // two low half-second windows in a row
+  const r = Math.max(1, Math.min(r0 - 0.25, Math.floor(r0 * Math.sqrt(fps / 58) * 4) / 4));   // pixels scale with ratio²
+  RES.low = 0; RES.hold = now + 1500; setRes(r);
+}
 let bpAlloc = false;
 function sizeBP() {
   if (!bpAlloc) return;
@@ -955,7 +969,7 @@ function renderFrame() {
     renderer.setRenderTarget(null); renderer.render(bloomScene, postCam);
   } else { renderer.setRenderTarget(null); renderer.render(postScene, postCam); }
 }
-Object.assign(window.roomTest, { VIEW, POST, renderFrame, fitLens, BP, BP_BOXES, BPQ, bpRTs: [bpFillRT, bpDataRT, bpXrayRT] });
+Object.assign(window.roomTest, { VIEW, POST, renderFrame, fitLens, BP, BP_BOXES, BPQ, RES, setRes, bpRTs: [bpFillRT, bpDataRT, bpXrayRT] });
 let frames = 0, last = performance.now();
 const beforeFrame = [], afterFrame = [];          // tour: glide before the controls, lines and tags after the render
 function tick(now) {
@@ -966,12 +980,12 @@ function tick(now) {
   for (const f of afterFrame) try { f(now); } catch (e) { console.error(e); }
   frames++;
   if (now - last >= 500) {
-    const fps = frames * 1000 / (now - last); frames = 0; last = now; window.roomTest.fps = fps;
+    const fps = frames * 1000 / (now - last), span = now - last; frames = 0; last = now; window.roomTest.fps = fps; autoRes(fps, span);
     const i = renderer.info;
     hud.innerHTML = `<b>${fps.toFixed(0)} fps</b>  <span>draw calls</span> ${i.render.calls}  <span>tris</span> ${i.render.triangles.toLocaleString()}
 ` +
       `<span>load</span> ${(loadMs / 1000).toFixed(1)} s  <span>textures</span> ${seenTex.size}  <span>GPU tex est.</span> ${(texBytes / 1e6).toFixed(0)} MB
-<span>build</span> 2026-12-05e · bptest`;   // version marker: lets the owner confirm which build is loaded
+<span>res</span> ${renderer.getPixelRatio()}  <span>build</span> 2026-12-05f · perf`;   // version marker: lets the owner confirm which build is loaded
   }
   requestAnimationFrame(tick);
 }
@@ -1334,13 +1348,12 @@ addEventListener("resize", () => {
   const host = document.createElementNS(NS, "svg");
   host.setAttribute("style", "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;overflow:visible");
   host.innerHTML = `<style>
-    .dl{stroke:#cbe9fd;stroke-width:.8;fill:none}.de{stroke:#5f97ff;stroke-width:.6;stroke-dasharray:3 4;opacity:.9}
-    .dd{fill:#e6f5ff}.nd{fill:#cbe9fd}.nr{fill:none;stroke:#3781fc;stroke-width:.6;opacity:.55}#dimg{filter:url(#dglow)}
+    .dl{stroke:#cbe9fd;stroke-width:.8;fill:none}.de{stroke:#5f97ff;stroke-width:.6;stroke-dasharray:3 4;opacity:.9;animation:dmove .583s linear infinite}@keyframes dmove{to{stroke-dashoffset:-7}}
+    .dd{fill:#e6f5ff}.nd{fill:#cbe9fd}.nr{fill:none;stroke:#3781fc;stroke-width:.6;opacity:.55}.gw *{stroke:#5cc7ff;stroke-width:3.4px;opacity:.24;fill:none}.gw text,.gw rect{display:none}.noglow .gw{display:none}
     .dt{stroke:#cbe9fd;stroke-width:1.1}
     .chip{fill:rgba(7,26,92,.78);stroke:rgba(150,205,255,.5);stroke-width:.6}
     .dx{font:500 11.5px 'Instrument Sans',sans-serif;letter-spacing:.06em;fill:#e8f4ff;font-variant-numeric:tabular-nums}
-    .dn{font:500 9.5px 'Instrument Sans',sans-serif;letter-spacing:.16em;fill:#8fb8f2;paint-order:stroke;stroke:#081c4d;stroke-width:4px;text-transform:uppercase}</style><defs><filter id="dglow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceGraphic" stdDeviation="1.6" result="b"/>
-    <feColorMatrix in="b" values="0 0 0 0 .36  0 0 0 0 .78  0 0 0 0 1  0 0 0 .5 0" result="g"/><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><g id="dimg"></g>`;
+    .dn{font:500 9.5px 'Instrument Sans',sans-serif;letter-spacing:.16em;fill:#8fb8f2;paint-order:stroke;stroke:#081c4d;stroke-width:4px;text-transform:uppercase}</style><g id="dimg"></g>`;
   document.body.append(host);
   const g = host.querySelector("#dimg");
   let dims = [];
@@ -1350,12 +1363,16 @@ addEventListener("resize", () => {
   const add = (p, k) => p.map((v, i) => v + k[i]);
   const mul = (k, s) => k.map((v) => v * s);
   let t0 = 0; const nowMs = () => (BP.clock ?? performance.now() / 1000) * 1000;
-  let nodes = [];
-  window.roomTest.setDims = (list, at) => { dims = list; t0 = at ?? nowMs(); g.replaceChildren(); };
-  window.roomTest.setNodes = (list) => { nodes = list || []; };
+  let nodes = [], lastKey = "";
+  window.roomTest.setDims = (list, at) => { dims = list; t0 = at ?? nowMs(); g.replaceChildren(); lastKey = ""; };
+  window.roomTest.setNodes = (list) => { nodes = list || []; lastKey = ""; };
   afterFrame.push(() => {
-    if (!dims.length && !nodes.length) { if (g.childElementCount) g.replaceChildren(); return; }
-    let h = ""; const now = nowMs();
+    if (!dims.length && !nodes.length) { if (g.childElementCount) g.replaceChildren(); lastKey = ""; return; }
+    const now = nowMs(), drawing = now - t0 < dims.length * 180 + 1000;
+    const key = camera.matrixWorld.elements.join() + camera.projectionMatrix.elements[0] + innerWidth + "x" + innerHeight + dims.length + "/" + nodes.length;
+    if (!drawing && key === lastKey) return;          // nothing moved: keep the current SVG (rebuilding it every frame is slow in Safari)
+    lastKey = drawing ? "" : key;
+    let h = "";
     dims.forEach((d, di) => {
       const p = Math.min(1, Math.max(0, (now - t0 - di * 180) / 900)), pe = 1 - Math.pow(1 - p, 3);   // drawn on, one after another
       if (p <= 0) return;
@@ -1364,8 +1381,7 @@ addEventListener("resize", () => {
       if (!A.ok || !B.ok) return;
       const ea0 = prj(add(d.a, mul(off, 0.12))), ea1 = prj(add(d.a, mul(off, 1.25)));
       const eb0 = prj(add(d.b, mul(off, 0.12))), eb1 = prj(add(d.b, mul(off, 1.25)));
-      const dash = (-now * 0.012) % 7;                                  // dashes travel slowly along the extension lines
-      if (Math.hypot(...off) > 0.01) h += `<line class="de" style="stroke-dashoffset:${dash}" x1="${ea0.x}" y1="${ea0.y}" x2="${ea1.x}" y2="${ea1.y}"/><line class="de" style="stroke-dashoffset:${dash}" x1="${eb0.x}" y1="${eb0.y}" x2="${eb1.x}" y2="${eb1.y}"/>`;
+      if (Math.hypot(...off) > 0.01) h += `<line class="de" x1="${ea0.x}" y1="${ea0.y}" x2="${ea1.x}" y2="${ea1.y}"/><line class="de" x1="${eb0.x}" y1="${eb0.y}" x2="${eb1.x}" y2="${eb1.y}"/>`;   // dashes travel via CSS
       const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
       const ext = 9;   // the line runs a little past the ticks, as drawn by hand
       const mx0 = (A.x + B.x) / 2, my0 = (A.y + B.y) / 2, hl = (L / 2 + ext) * pe;   // grows out from the middle
@@ -1382,7 +1398,7 @@ addEventListener("resize", () => {
     });
     for (const n of nodes) { const P = prj(n); if (!P.ok) continue;   // small glowing nodes at the room's corners
       h += `<circle class="nr" cx="${P.x}" cy="${P.y}" r="4.5"/><circle class="nd" cx="${P.x}" cy="${P.y}" r="1.5"/>`; }
-    g.innerHTML = h;
+    g.innerHTML = `<g class="gw">${h}</g>${h}`;
   });
 }
 
@@ -1404,6 +1420,7 @@ addEventListener("resize", () => {
     on = v; document.body.classList.toggle("bp", on);
     opts.forEach((b) => b.setAttribute("aria-checked", String((b.dataset.v === "1") === on)));
     anim = { t0: performance.now(), from: on ? -0.6 : 6.2, to: on ? 6.2 : -0.6 };
+    RES.hold = Math.max(RES.hold, performance.now() + 2500);
     BP.mix.value = 0;
     if (!on) { window.roomTest.setDims([]); window.roomTest.setNodes([]); }
   }
@@ -1563,28 +1580,28 @@ if (new URLSearchParams(location.search).has("bptest")) {
     #bpq button b{font-weight:600} #bpq button.off b{color:#ff9b85} #bpq button.on b{color:#9fe39a}
     #bpq .st{font:11px/1.35 ui-monospace,monospace;color:#9fc4ee;margin-top:6px;word-break:break-all}`;
   document.head.append(css);
-  const S = { glow: true, dims: true, bloom: true, xray: true, msaa: 4, mp: 2.2, dpr: renderer.getPixelRatio(), glass: true };
+  const S = { glow: true, dims: true, bloom: true, xray: true, msaa: 4, mp: 2.2, glass: true };
   const bloom0 = BP.bloom.value || 0.7;
   const apply = () => {
-    if (dimg) { dimg.style.filter = S.glow ? "" : "none"; dimg.ownerSVGElement.style.display = S.dims ? "" : "none"; }
+    if (dimg) { dimg.classList.toggle("noglow", !S.glow); dimg.ownerSVGElement.style.display = S.dims ? "" : "none"; }
     BP.bloom.value = S.bloom ? bloom0 : 0;
     BPQ.xray = S.xray;
     for (const rt of T.bpRTs) if (rt.samples !== S.msaa) { rt.samples = S.msaa; rt.dispose(); }
     if (BPQ.mp !== S.mp * 1e6) { BPQ.mp = S.mp * 1e6; sizeBP(); }
-    if (renderer.getPixelRatio() !== S.dpr) { renderer.setPixelRatio(S.dpr); dispatchEvent(new Event("resize")); }
     document.body.classList.toggle("bpq-noglass", !S.glass);
     draw();
   };
   const cyc = (v, list) => list[(list.indexOf(v) + 1) % list.length];
   const rows = [
     ["planta", "Planta", () => (document.body.classList.contains("bp") ? "on" : "off"), () => T.setBlueprint(!document.body.classList.contains("bp"))],
-    ["glow", "Line glow (SVG)", () => (S.glow ? "on" : "off"), () => (S.glow = !S.glow)],
+    ["glow", "Line glow", () => (S.glow ? "on" : "off"), () => (S.glow = !S.glow)],
     ["dims", "Dimension lines", () => (S.dims ? "on" : "off"), () => (S.dims = !S.dims)],
     ["bloom", "Bloom", () => (S.bloom ? "on" : "off"), () => (S.bloom = !S.bloom)],
     ["xray", "X-ray layer", () => (S.xray ? "on" : "off"), () => (S.xray = !S.xray)],
     ["msaa", "Anti-aliasing", () => (S.msaa ? S.msaa + "x" : "off"), () => (S.msaa = S.msaa ? 0 : 4)],
     ["mp", "Buffer size", () => S.mp + " MP", () => (S.mp = cyc(S.mp, [2.2, 1.2, 0.6]))],
-    ["dpr", "Pixel ratio", () => String(S.dpr), () => (S.dpr = cyc(S.dpr, [2, 1.5, 1]))],
+    ["auto", "Auto resolution", () => (RES.auto ? "on" : "off"), () => { RES.auto = !RES.auto; if (RES.auto) { RES.hold = performance.now() + 1500; setRes(RES.max); } }],
+    ["dpr", "Pixel ratio", () => String(renderer.getPixelRatio()), () => { RES.auto = false; setRes(cyc(renderer.getPixelRatio(), [2, 1.5, 1.25, 1])); }],
     ["glass", "Glass blur (UI)", () => (S.glass ? "on" : "off"), () => (S.glass = !S.glass)],
   ];
   const box = document.createElement("div"); box.id = "bpq";
@@ -1598,8 +1615,8 @@ if (new URLSearchParams(location.search).has("bptest")) {
   }
   box.addEventListener("click", (e) => {
     const k = e.target.closest("button")?.dataset.k; if (!k) return;
-    if (k === "lite") Object.assign(S, { glow: false, dims: false, bloom: false, xray: false, msaa: 0, mp: 0.6, dpr: 1, glass: false });
-    else if (k === "reset") Object.assign(S, { glow: true, dims: true, bloom: true, xray: true, msaa: 4, mp: 2.2, dpr: Math.min(devicePixelRatio, 2), glass: true });
+    if (k === "lite") { Object.assign(S, { glow: false, dims: false, bloom: false, xray: false, msaa: 0, mp: 0.6, glass: false }); RES.auto = false; setRes(1); }
+    else if (k === "reset") { Object.assign(S, { glow: true, dims: true, bloom: true, xray: true, msaa: 4, mp: 2.2, glass: true }); RES.auto = true; RES.hold = performance.now() + 1500; setRes(RES.max); }
     else rows.find((r) => r[0] === k)[3]();
     apply(); setTimeout(draw, 50);
   });

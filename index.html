@@ -3,7 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Room Light Maps</title>
+<title>Estúdio de Gravação 3D</title>
+<meta name="description" content="Visita interativa em 3D a um estúdio de gravação: explore a sala, faça o tour guiado e veja a planta com as medidas.">
+<meta name="robots" content="noindex, nofollow">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:title" content="Estúdio de Gravação 3D">
+<meta property="og:description" content="Visita interativa em 3D a um estúdio de gravação: explore a sala, faça o tour guiado e veja a planta com as medidas.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -1049,7 +1055,7 @@ function tick(now) {
     hud.innerHTML = `<b>${fps.toFixed(0)} fps</b>  <span>draw calls</span> ${i.render.calls}  <span>tris</span> ${i.render.triangles.toLocaleString()}
 ` +
       `<span>load</span> ${(loadMs / 1000).toFixed(1)} s  <span>textures</span> ${seenTex.size}  <span>GPU tex est.</span> ${(texBytes / 1e6).toFixed(0)} MB
-<span>res</span> ${renderer.getPixelRatio()}  <span>build</span> 2026-12-11b · stats`;   // version marker: lets the owner confirm which build is loaded
+<span>res</span> ${renderer.getPixelRatio()}  <span>build</span> 2026-12-11c · title`;   // version marker: lets the owner confirm which build is loaded
   }
   requestAnimationFrame(tick);
 }

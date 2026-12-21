@@ -19,7 +19,7 @@
    "channel": 1,
    "probe": 1,
    "orig": "Floor - vinyl",
-   "lm_mean": 0.4639,
+   "lm_mean": 0.4638,
    "lm_size": 1024
   },
   "Wall_west": {
@@ -291,7 +291,7 @@
    "channel": 1,
    "probe": 1,
    "orig": "Panel E1 - slats",
-   "lm_mean": 0.2317,
+   "lm_mean": 0.2321,
    "lm_size": 1024
   },
   "Panel_E1_end_trims": {
@@ -1170,22 +1170,6 @@
    "lm_mean": 0.3852,
    "lm_size": 512
   },
-  "Gretsch_G5420T_Tripo": {
-   "lm": {
-    "page": 7,
-    "rect": [
-     0.5,
-     0,
-     0.25,
-     0.5
-    ]
-   },
-   "channel": 0,
-   "probe": 1,
-   "orig": "Gretsch G5420T (Tripo)",
-   "lm_mean": 0.2741,
-   "lm_size": 1024
-  },
   "Tagima_Jazz_Bass_Tripo": {
    "lm": {
     "page": 7,
@@ -1199,7 +1183,7 @@
    "channel": 0,
    "probe": 1,
    "orig": "Tagima Jazz Bass (Tripo)",
-   "lm_mean": 0.2695,
+   "lm_mean": 0.263,
    "lm_size": 1024
   },
   "Gibson_Les_Paul_Goldtop_Tripo": {
@@ -1218,7 +1202,7 @@
    "lm_mean": 0.2777,
    "lm_size": 1024
   },
-  "Fender_Jaguar_Tripo": {
+  "Hofma_Acoustic_Tripo": {
    "lm": {
     "page": 7,
     "rect": [
@@ -1230,11 +1214,27 @@
    },
    "channel": 0,
    "probe": 1,
-   "orig": "Fender Jaguar (Tripo)",
-   "lm_mean": 0.3478,
+   "orig": "Hofma Acoustic (Tripo)",
+   "lm_mean": 0.3332,
    "lm_size": 1024
   },
-  "Hofma_Acoustic_Tripo": {
+  "Fender_Jaguar": {
+   "lm": {
+    "page": 7,
+    "rect": [
+     0.5,
+     0,
+     0.25,
+     0.5
+    ]
+   },
+   "channel": 1,
+   "probe": 1,
+   "orig": "Fender Jaguar",
+   "lm_mean": 0.3342,
+   "lm_size": 1024
+  },
+  "Gretsch_G5420T": {
    "lm": {
     "page": 7,
     "rect": [
@@ -1246,8 +1246,8 @@
    },
    "channel": 0,
    "probe": 1,
-   "orig": "Hofma Acoustic (Tripo)",
-   "lm_mean": 0.3332,
+   "orig": "Gretsch G5420T",
+   "lm_mean": 0.2191,
    "lm_size": 1024
   },
   "Stand": {
@@ -1279,7 +1279,7 @@
    "channel": 0,
    "probe": 1,
    "orig": "Guitar Rack",
-   "lm_mean": 0.3083,
+   "lm_mean": 0.3077,
    "lm_size": 512
   },
   "Stand_001": {

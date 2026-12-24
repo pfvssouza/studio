@@ -411,6 +411,42 @@ const flakeMean = (fl) => {                         // average Mix factor over t
 // Blender material custom properties, exported as glTF extras (userData): web_sheen = soft fabric rim strength;
 // web_curtain = light through the weave + thicker at grazing angles. MAT_TWEAKS: page-only overrides (none now).
 const MAT_TWEAKS = {};
+// All-gloss objects (black desk, metal computer, cymbals, stands): lamps computed live with their baked shadow. In a probe a
+// lamp is a dot, and three's probe blur drops its wide soft glow, so the desk was dark, the cymbals flat, and no shadow showed.
+const SHADE_MIN = 0.15;      // room reflections left where no lamp light arrives
+const LIVE_LAMPS = new URLSearchParams(location.search).get("lamps") !== "0";      // ?lamps=0: off, to measure their cost on a device
+const LAMP_CUT = 20;         // probe pixels brighter than this are lamps
+const LAMP_GLSL = (n) => `uniform vec3 lampPos[${n}], lampDir[${n}], lampRgb[${n}], lampCone[${n}]; uniform highp sampler2DShadow lampDepth;
+  float lampSeen( int i, vec3 p, float lit ) {      // p: from the lamp to the point (world)
+    float d = - p.y; vec2 q = vec2( p.x, - p.z ) / ( d * lampCone[ i ].z );
+    if ( d < ${LS.near} || max( abs( q.x ), abs( q.y ) ) > 0.99 ) return lit;
+    float z = ${(LS.far / (LS.far - LS.near)).toFixed(7)} * ( 1.0 - ${LS.near} / d );
+    vec2 size = vec2( ${(LS.cols * LS.tile).toFixed(1)}, ${(LS.rows * LS.tile).toFixed(1)} ), o = vec2( float( i % ${LS.cols} ), float( i / ${LS.cols} ) );
+    // smooth 3x3 filter from four hardware-filtered reads
+    vec2 t = ( o + q * 0.5 + 0.5 ) * ${LS.tile.toFixed(1)}, c = floor( t + 0.5 ), f = t + 0.5 - c, w0 = 3.0 - 2.0 * f, w1 = 1.0 + 2.0 * f;
+    vec2 a = ( c - 0.5 + ( 2.0 - f ) / w0 - 1.0 ) / size, e = ( c - 0.5 + f / w1 + 1.0 ) / size;
+    return ( w0.x * w0.y * texture( lampDepth, vec3( a, z ) ) + w1.x * w0.y * texture( lampDepth, vec3( e.x, a.y, z ) )
+           + w0.x * w1.y * texture( lampDepth, vec3( a.x, e.y, z ) ) + w1.x * w1.y * texture( lampDepth, vec3( e, z ) ) ) / 16.0;
+  }
+  vec3 lampGloss( vec3 wp, vec3 wn, float lit, vec3 n, vec3 v, PhysicalMaterial mat ) {
+    vec3 s = vec3( 0.0 );
+    for ( int i = 0; i < ${n}; i ++ ) {
+      vec3 d = lampPos[ i ] - wp; float d2 = dot( d, d ); d *= inversesqrt( d2 );
+      float t = ( dot( -d, lampDir[ i ] ) - lampCone[ i ].x ) / lampCone[ i ].y;
+      if ( t <= 0.0 ) continue;
+      vec3 l = ( viewMatrix * vec4( d, 0.0 ) ).xyz; float nl = dot( n, l );
+      if ( nl <= 0.0 ) continue;
+      vec3 add = lampRgb[ i ] * ( smoothstep( 0.0, 1.0, t ) * nl / max( d2, 0.01 ) ) * BRDF_GGX( l, v, n, mat );
+      if ( add.r + add.g < 0.0015 ) continue;      // too faint to see: skip its shadow lookup
+      float seen = lit;
+      if ( lampCone[ i ].z > 0.0 ) {      // step off the surface by its slope, or a lamp grazing it draws stripes
+        float texel = 2.0 * lampCone[ i ].z * ( lampPos[ i ].y - wp.y ) / ${LS.tile.toFixed(1)}, g = dot( wn, d );
+        seen = lampSeen( i, wp + wn * ( 0.003 + 3.0 * texel * sqrt( max( 0.0, 1.0 - g * g ) ) ) + d * 0.002 - lampPos[ i ], lit );
+      }
+      s += seen * add;
+    }
+    return s;
+  }`;
 // Guided tour highlight: what lies inside up to 4 world boxes is lifted, the rest dimmed and desaturated (in every
 // material, around the Filmic tone mapping). hiAmt = (lift, dim, saturation); hiActive 0 skips it all.
 const HI = { hiMin: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) }, hiMax: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) },
@@ -457,8 +493,36 @@ controls.update();
 
 const t0 = performance.now();
 const manifest = JSON.parse(new TextDecoder().decode(await getBuf(DIR + "room.json")));
+// Each ceiling lamp (all point straight down) has its own shadow: gloss shows the lamp mirrored toward the eye, so a shadow must
+// come from THAT lamp, not from the sum of all. One depth picture per lamp, on one texture, drawn once after loading (nothing moves).
+const LS = { cols: 5, tile: 768, near: 0.05, far: 2.6 };
+LS.rows = Math.max(1, Math.ceil((manifest.lamps || []).length / LS.cols));
+const lampShadowRT = new THREE.WebGLRenderTarget(LIVE_LAMPS ? LS.cols * LS.tile : 1, LIVE_LAMPS ? LS.rows * LS.tile : 1, { depthBuffer: true, generateMipmaps: false });
+lampShadowRT.depthTexture = new THREE.DepthTexture(lampShadowRT.width, lampShadowRT.height, THREE.UnsignedShortType);
+lampShadowRT.depthTexture.compareFunction = THREE.LessEqualCompare;
+lampShadowRT.depthTexture.minFilter = lampShadowRT.depthTexture.magFilter = THREE.LinearFilter;
+// half angle of its picture: the cone of a ceiling spot, 60 degrees for a bare lamp near the ceiling, none for table lamps
+const lampHalf = (l) => l.cos > -1 ? (l.dir[1] < -0.999 ? 44 : 0) : l.pos[1] > 2 ? 60 : 0;
+function drawLampShadows() {
+  const cam = new THREE.PerspectiveCamera(90, 1, LS.near, LS.far), mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }), off = [], bg = scene.background;
+  cam.up.set(0, 0, -1); scene.background = null; scene.overrideMaterial = mat;
+  root.traverse((o) => { if (o.isMesh && o.visible && o.material.transparent) { o.visible = false; off.push(o); } });      // glass, curtains, clear drum heads
+  lampShadowRT.scissorTest = true; const auto = renderer.autoClear; renderer.autoClear = false;
+  manifest.lamps.forEach((l, i) => {
+    if (!lampHalf(l)) return;
+    cam.fov = 2 * lampHalf(l); cam.updateProjectionMatrix();
+    const x = (i % LS.cols) * LS.tile, y = Math.floor(i / LS.cols) * LS.tile;
+    lampShadowRT.viewport.set(x, y, LS.tile, LS.tile); lampShadowRT.scissor.set(x, y, LS.tile, LS.tile);
+    cam.position.set(...l.pos); cam.lookAt(l.pos[0], l.pos[1] - 1, l.pos[2]); cam.updateMatrixWorld();
+    renderer.setRenderTarget(lampShadowRT); renderer.clear(true, true, false); renderer.render(scene, cam);
+  });
+  renderer.setRenderTarget(null); renderer.autoClear = auto; scene.overrideMaterial = null; scene.background = bg;
+  for (const o of off) o.visible = true;
+  mat.dispose();
+}
 const pmrem = new THREE.PMREMGenerator(renderer);
-const envs = [];
+const envs = [], envsNoLamps = [];      // the second set: same pictures without the lamps, for objects lit by the live lamps
+const shadeProbes = new Set(Object.values(manifest.objects).filter((o) => o.shade).map((o) => o.probe));
 for (const p of manifest.probes) {
   // fetch + parse (not loadAsync): every download goes through getBuf's retry
   const r = new RGBELoader().parse(await getBuf(DIR + p));
@@ -467,6 +531,16 @@ for (const p of manifest.probes) {
   hdr.minFilter = hdr.magFilter = THREE.LinearFilter; hdr.generateMipmaps = false; hdr.needsUpdate = true;
   hdr.mapping = THREE.EquirectangularReflectionMapping;
   envs.push(pmrem.fromEquirectangular(hdr).texture);
+  if (shadeProbes.has(envs.length - 1)) {
+    const half = r.data instanceof Uint16Array, get = half ? THREE.DataUtils.fromHalfFloat : (v) => v, put = half ? THREE.DataUtils.toHalfFloat : (v) => v;
+    const d = r.data.slice();
+    for (let i = 0; i < d.length; i += 4) {
+      const m = Math.max(get(d[i]), get(d[i + 1]), get(d[i + 2]));
+      if (m > LAMP_CUT) for (let c = 0; c < 3; c++) d[i + c] = put(get(d[i + c]) / m);
+    }
+    const h2 = hdr.clone(); h2.image = { data: d, width: r.width, height: r.height }; h2.source = new THREE.Source(h2.image); h2.needsUpdate = true;
+    envsNoLamps[envs.length - 1] = pmrem.fromEquirectangular(h2).texture; h2.dispose();
+  }
   hdr.dispose();
 }
 pmrem.dispose();
@@ -526,7 +600,7 @@ const pageMats = manifest.atlas.pages.map(() => []);
 // ---- BLUEPRINT PROTOTYPE: what each object is in the blueprint world
 // 0 architecture (creases + silhouettes + grid), 1 gear / organic (silhouette only), 2 hidden (outside, glass, sheers)
 const BP_BOXES = {};
-const BP_GEAR = /Tripo|Drum|Snare|Tom|Hihat|Crash|Ride|cymbal|Stand|Throne|Rack|Mic|computer|Keyboard|Mouse|Chair|Monitors|lamp|Pouf|Plant|Blind|Bamboo/i;
+const BP_GEAR = /Tripo|Drum|Snare|Tom|Hihat|Crash|Ride|cymbal|Stand|Throne|Rack|Mic|computer|Keyboard|Mouse|Chair|Monitors|lamp|Pouf|Plant|Blind|Bamboo|Fender|Gretsch|Tagima|Gibson|Hofma/i;
 const BP_HIDE = /Garden|House_front|glass_inner|glass_outer|Sheer|Downlights_lenses/i, BP_LEAF = /Plant/i;
 function bpKindOf(name, mat) { return BP_HIDE.test(name) ? 2 : BP_LEAF.test(name) ? 3 : BP_GEAR.test(name) ? 1 : 0; }
 for (const node of nodes) {
@@ -560,7 +634,7 @@ for (const node of nodes) {
     const mirrored = o.matrixWorld.determinant() < 0;
     // rough, non-metal surfaces: reflections too blurry to tell the probes apart -> one probe, so they can merge
     const probe = srcMat.roughness >= 0.6 && srcMat.metalness < 0.5 ? 1 : info.probe;
-    const key = [srcMat.uuid, lmInfo ? lmInfo.page : -1, probe, tw ? node.name : "",
+    const key = [srcMat.uuid, lmInfo ? lmInfo.page : -1, probe, tw ? node.name : "", info.shade && info.shade.includes(srcMat.name) ? 1 : 0,
                  Object.keys(g.attributes).sort().join(","), (info.lm_mean > 0.02) ? 1 : 0].join("|");
     if (mirrored || srcMat.transparent) { single.push([g, makeMat(srcMat, info, lmInfo, tw, probe)]); return; }
     if (!groups.has(key)) groups.set(key, { mat: makeMat(srcMat, info, lmInfo, tw, probe), geos: [] });
@@ -595,21 +669,23 @@ function makeMat(srcMat, info, lmInfo, tw, probe) {
     const flake = srcMat.userData.web_flake, bump = srcMat.userData.web_bump;
     const flakeAvg = flake ? flakeMean(flake) : 0;
     const emissive = m.emissive && m.emissive.getHex() !== 0;
+    const lm = lmInfo ? pageTex[lmInfo.page] : null, shade = !!(lm && info.shade && info.shade.includes(srcMat.name));
     // roughness variation on glossy opaque surfaces: [amplitude, offset]
-    const rv = !m.transparent && !emissive && m.roughness < 0.6 ? (m.metalness > 0.5 ? [0.08, 0.02] : [0.14, 0.03]) : null;
+    const rv = !m.transparent && !emissive && !shade && m.roughness < 0.6 ? (m.metalness > 0.5 ? [0.08, 0.02] : [0.14, 0.03]) : null;
     const pp = PROBE_POS[manifest.probes[probe]];
-    const lm = lmInfo ? pageTex[lmInfo.page] : null;
     if (lm) pageMats[lmInfo.page].push(m);
     m.side = THREE.DoubleSide;                     // Cycles renders both sides; single-sided hoops showed holes
     if (tw && tw.color !== undefined) m.color.setRGB(tw.color, tw.color, tw.color);
     for (const k of ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap"]) countTex(m[k]);
-    m.envMap = envs[probe];
+    m.envMap = (shade && LIVE_LAMPS && envsNoLamps[probe]) || envs[probe];
     m.toneMapped = true;
     if (lm) { m.lightMap = lm; m.lightMapIntensity = lmIntensity; }
     // Specular occlusion: the probes don't know a spot is shadowed (inside a drum shell), so reflections there
     // read as mirrors / holes. Fade reflections only where the light map is near black. Not on metal or
     // see-through materials (their light maps are dark by nature: hardware, heads), nor all-black light maps.
     const occ = lm && info.lm_mean > 0.02 && m.metalness < 0.3 && !m.transparent ? 0.02 : 0;
+    // "shade" = no diffuse colour at all (black desk, metal computer, cymbals, drum hoops): the light map can't show a shadow, so its slot
+    // holds how much light reaches each spot (bake_gloss_shadow.py) and the reflections are dimmed by it.
     if (m.transparent) m.depthWrite = false;          // see-through drum heads must not hide what's behind them
     m.onBeforeCompile = (shader) => {
       shader.uniforms.viewLut = { value: viewLut };
@@ -677,7 +753,21 @@ function makeMat(srcMat, info, lmInfo, tw, probe) {
            diffuseColor.a = mix( diffuseColor.a, 0.96, pow( 1.0 - nvC, 2.0 ) ); }
          #include <opaque_fragment>`);
       if (lm) shader.fragmentShader = shader.fragmentShader.replace("#include <lights_physical_pars_fragment>", physParsNoIblDiffuse);
-      if (occ) {
+      if (shade && LIVE_LAMPS) {
+        const LA = manifest.lamps, v3 = (k) => ({ value: LA.map((l) => new THREE.Vector3(...l[k])) });
+        Object.assign(shader.uniforms, { lampPos: v3("pos"), lampDir: v3("dir"), lampRgb: v3("rgb"), lampCone: { value: LA.map((l) => new THREE.Vector3(l.cos, l.soft, lampHalf(l) ? Math.tan(THREE.MathUtils.degToRad(lampHalf(l))) : 0)) }, lampDepth: { value: lampShadowRT.depthTexture } });
+        shader.fragmentShader = shader.fragmentShader.replace("void main() {", LAMP_GLSL(LA.length) + "\nvoid main() {").replace("#include <lights_fragment_end>",
+        `{ float lit = texture2D( lightMap, vLightMapUv ).g, sh = mix( ${SHADE_MIN.toFixed(3)}, 1.0, smoothstep( 0.0, 0.5, lit ) );
+           vec3 wn = inverseTransformDirection( normalize( vNormal ) * faceDirection, viewMatrix );
+           reflectedLight.directSpecular += lampGloss( vBoxWorldPos, wn, lit, geometryNormal, geometryViewDir, material );
+           radiance *= sh;
+           #ifdef USE_CLEARCOAT
+             clearcoatRadiance *= sh;
+           #endif
+         }
+         #include <lights_fragment_end>`);
+      }
+      if (occ && !shade) {
         shader.uniforms.specOccRef = { value: occ };
         shader.fragmentShader = "uniform float specOccRef;\n" + shader.fragmentShader.replace("#include <lights_fragment_end>",
           `{ vec3 lmT = texture2D( lightMap, vLightMapUv ).rgb;
@@ -691,12 +781,13 @@ function makeMat(srcMat, info, lmInfo, tw, probe) {
            #include <lights_fragment_end>`);
       }
     };
-    m.customProgramCacheKey = () => (lm ? "lm" : "nolm") + (occ ? "so" : "") + (rv ? "rv" : "") + (sheen ? "sh" : "") + (curtain ? "cu" : "") + (flake ? "fl" : "") + (bump ? "bm" : "") + "box";
+    m.customProgramCacheKey = () => (lm ? "lm" : "nolm") + (shade && LIVE_LAMPS ? "sd" : occ ? "so" : "") + (rv ? "rv" : "") + (sheen ? "sh" : "") + (curtain ? "cu" : "") + (flake ? "fl" : "") + (bump ? "bm" : "") + "box";
     m.needsUpdate = true;
     return m;
 }
 scene.add(root);
 hud.textContent = "compiling shaders…";
+if (LIVE_LAMPS && shadeProbes.size) drawLampShadows();
 renderer.setRenderTarget(sceneRT);                 // compile the variants used when drawing into sceneRT
 await renderer.compileAsync(scene, camera);
 renderer.setRenderTarget(null);        // warm up: no freeze on the first frames
@@ -1102,7 +1193,7 @@ function tick(now) {
     hud.innerHTML = `<b>${fps.toFixed(0)} fps</b>  <span>draw calls</span> ${i.render.calls}  <span>tris</span> ${i.render.triangles.toLocaleString()}
 ` +
       `<span>load</span> ${(loadMs / 1000).toFixed(1)} s  <span>textures</span> ${seenTex.size}  <span>GPU tex est.</span> ${(texBytes / 1e6).toFixed(0)} MB
-<span>res</span> ${renderer.getPixelRatio()}  <span>build</span> 2026-12-21b · gretsch`;   // version marker: lets the owner confirm which build is loaded
+<span>res</span> ${renderer.getPixelRatio()}  <span>build</span> 2026-12-23a · shadows`;   // version marker: lets the owner confirm which build is loaded
   }
   requestAnimationFrame(tick);
 }
